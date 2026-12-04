@@ -1,6 +1,5 @@
 
 import { useEffect, useState } from 'react'
-import * as XLSX from 'xlsx'
 import logo from './assets/Logo.png'
 import './App.css'
 
@@ -172,6 +171,13 @@ function App() {
   const [fonteMercado, setFonteMercado] = useState('')
   const [confiancaMercado, setConfiancaMercado] = useState('Confirmado')
 
+  // Busca pública de anúncios do Mercado Livre via backend local.
+  const [consultaPublica, setConsultaPublica] = useState('creatina suplemento')
+  const [resultadosPublicos, setResultadosPublicos] = useState([])
+  const [carregandoPublicos, setCarregandoPublicos] = useState(false)
+  const [erroPublicos, setErroPublicos] = useState('')
+  const [ultimaBuscaPublica, setUltimaBuscaPublica] = useState('')
+
   const [nome, setNome] = useState('')
   const [categoria, setCategoria] = useState('')
   const [descricao, setDescricao] = useState('')
@@ -232,7 +238,9 @@ function App() {
     grupos[marca].unidades += Number(registro.unidades || 0)
     grupos[marca].faturamento += Number(registro.faturamento || 0)
     return grupos
-  }, {})).sort((a, b) => b.unidades - a.unidades).map((item, index) => ({ ...item, cor: coresMarcas[index % coresMarcas.length] }))
+  }, {})).sort((a, b) => b.faturamento - a.faturamento).map((item, index) => ({ ...item, cor: coresMarcas[index % coresMarcas.length] }))
+
+  const campoParticipacaoMarca = vendasPorMarca.reduce((soma, marca) => soma + marca.faturamento, 0) > 0 ? 'faturamento' : 'unidades'
 
   const vendasPorData = Object.values(vendasFiltradas.reduce((grupos, registro) => {
     const data = registro.data
@@ -243,115 +251,36 @@ function App() {
   }, {})).sort((a, b) => a.data.localeCompare(b.data)).slice(-12)
 
   const pontosLinha = vendasPorData.map((item, index) => {
-    const maximo = Math.max(...vendasPorData.map((ponto) => ponto.unidades), 1)
+    const maximo = Math.max(...vendasPorData.map((ponto) => ponto.faturamento), 1)
     const x = vendasPorData.length === 1 ? 300 : 42 + (index * 516) / (vendasPorData.length - 1)
-    const y = 178 - (item.unidades / maximo) * 140
+    const y = 178 - (item.faturamento / maximo) * 140
     return { ...item, x, y }
   })
   const caminhoLinha = pontosLinha.map((ponto, index) => `${index === 0 ? 'M' : 'L'} ${ponto.x} ${ponto.y}`).join(' ')
 
-  function normalizarCabecalho(valor) {
-    return String(valor ?? '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '')
-  }
-
-  function converterDataPlanilha(valor) {
-    if (valor instanceof Date && !Number.isNaN(valor.getTime())) {
-      return dataLocalISO(valor)
+  async function buscarDadosPublicos(e) {
+    e?.preventDefault()
+    const consulta = consultaPublica.trim()
+    if (consulta.length < 2) {
+      setErroPublicos('Digite pelo menos 2 caracteres para pesquisar.')
+      return
     }
-    if (typeof valor === 'number' && valor > 20000 && valor < 80000) {
-      const data = XLSX.SSF.parse_date_code(valor)
-      if (data) return `${data.y}-${String(data.m).padStart(2, '0')}-${String(data.d).padStart(2, '0')}`
-    }
-    const texto = String(valor ?? '').trim()
-    if (/^\d{4}-\d{2}-\d{2}$/.test(texto)) return texto
-    const br = texto.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/)
-    if (br) return `${br[3]}-${br[2].padStart(2, '0')}-${br[1].padStart(2, '0')}`
-    return ''
-  }
 
-  function converterNumeroPlanilha(valor) {
-    if (typeof valor === 'number') return valor
-    const limpo = String(valor ?? '').trim().replace(/[R$\s]/g, '')
-    if (!limpo) return NaN
-    const normalizado = limpo.includes(',')
-      ? limpo.replace(/\./g, '').replace(',', '.')
-      : limpo
-    return Number(normalizado)
-  }
-
-  async function importarPlanilhaMercado(e) {
-    const arquivo = e.target.files?.[0]
-    if (!arquivo) return
-
+    setCarregandoPublicos(true)
+    setErroPublicos('')
     try {
-      const buffer = await arquivo.arrayBuffer()
-      const workbook = XLSX.read(buffer, { type: 'array', cellDates: true })
-      const primeiraAba = workbook.Sheets[workbook.SheetNames[0]]
-      const linhas = XLSX.utils.sheet_to_json(primeiraAba, { defval: '', raw: false })
+      const resposta = await fetch(`http://localhost:3001/api/market-search?q=${encodeURIComponent(consulta)}`)
+      const dados = await resposta.json()
+      if (!resposta.ok) throw new Error(dados.error || 'Não foi possível consultar a fonte pública.')
 
-      if (!linhas.length) {
-        alert('A planilha está vazia ou não tem linhas de dados.')
-        return
-      }
-
-      const novos = []
-      let ignoradas = 0
-      for (const linha of linhas) {
-        const campos = {}
-        Object.entries(linha).forEach(([chave, valor]) => {
-          campos[normalizarCabecalho(chave)] = valor
-        })
-
-        const pegar = (...nomes) => {
-          for (const nomeCampo of nomes) {
-            const chave = normalizarCabecalho(nomeCampo)
-            if (campos[chave] !== undefined && campos[chave] !== '') return campos[chave]
-          }
-          return ''
-        }
-
-        const marca = String(pegar('Marca', 'Brand') || '').trim()
-        const categoria = String(pegar('Categoria', 'Category') || '').trim()
-        const data = converterDataPlanilha(pegar('Data', 'Date'))
-        const unidades = converterNumeroPlanilha(pegar('Quantidade', 'Unidades', 'Unidades vendidas', 'Quantidade vendida', 'Units'))
-        const faturamento = converterNumeroPlanilha(pegar('Valor total', 'Faturamento', 'Receita', 'Revenue', 'Total'))
-        const produto = String(pegar('Produto', 'Product') || '').trim()
-
-        if (!marca || !categoria || !data || !Number.isFinite(unidades) || unidades <= 0 || !Number.isFinite(faturamento) || faturamento < 0) {
-          ignoradas += 1
-          continue
-        }
-
-        novos.push({
-          id: `import-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-          marca,
-          categoria,
-          produto,
-          data,
-          unidades,
-          faturamento,
-          fonte: `Planilha importada: ${arquivo.name}`,
-          confianca: 'Confirmado (planilha fornecida)',
-          criadoEm: new Date().toISOString(),
-        })
-      }
-
-      if (!novos.length) {
-        alert('Não encontrei linhas válidas. Confira os cabeçalhos: Data, Marca, Categoria, Quantidade e Valor total.')
-        return
-      }
-
-      setVendasMercado((atuais) => [...novos, ...atuais])
-      alert(`Importação concluída: ${novos.length} registro(s) importado(s).${ignoradas ? ` ${ignoradas} linha(s) ignorada(s) por falta de dados ou formato inválido.` : ''}`)
+      setResultadosPublicos(Array.isArray(dados.results) ? dados.results : [])
+      setUltimaBuscaPublica(dados.collectedAt || new Date().toISOString())
     } catch (erro) {
-      console.error('Erro ao importar planilha:', erro)
-      alert('Não foi possível ler esse arquivo. Tente salvar como .xlsx ou .csv e importar novamente.')
+      console.error('Erro na busca pública de mercado:', erro)
+      setErroPublicos('Não consegui acessar a busca pública. Confirme se o servidor de dados está rodando no terminal e tente novamente.')
+      setResultadosPublicos([])
     } finally {
-      e.target.value = ''
+      setCarregandoPublicos(false)
     }
   }
 
@@ -1112,6 +1041,71 @@ function App() {
             <>
               <section className="panel">
                 <div className="section-heading">
+                  <h2>Radar público de mercado</h2>
+                  <span className="data-label">Consulta online</span>
+                </div>
+                <p>
+                  Pesquise notícias e tendências públicas sobre suplementos e marcas. Cada resultado mostra a fonte, a data de publicação quando disponível e o link original. Esta busca não fornece preços de anúncios nem comprova vendas realizadas.
+                </p>
+                <form className="product-form" onSubmit={buscarDadosPublicos}>
+                  <label>
+                    Produto, categoria ou marca
+                    <input
+                      value={consultaPublica}
+                      onChange={(e) => setConsultaPublica(e.target.value)}
+                      placeholder="Ex.: Growth creatina ou whey protein"
+                    />
+                  </label>
+                  <button className="primary-button" type="submit" disabled={carregandoPublicos}>
+                    {carregandoPublicos ? 'Buscando anúncios...' : 'Buscar dados públicos'}
+                  </button>
+                  {erroPublicos && <p role="alert" className="notice">{erroPublicos}</p>}
+                  {ultimaBuscaPublica && (
+                    <small className="muted">
+                      Consulta realizada em {new Date(ultimaBuscaPublica).toLocaleString('pt-BR')} · Fonte: Google News RSS
+                    </small>
+                  )}
+                </form>
+
+                {resultadosPublicos.length > 0 ? (
+                  <div style={{ display: 'grid', gap: '12px', marginTop: '16px' }}>
+                    {resultadosPublicos.map((item) => (
+                      <article className="saved-product" key={item.id}>
+                        {item.thumbnail && (
+                          <img src={item.thumbnail} alt="" style={{ width: '76px', height: '76px', objectFit: 'contain' }} />
+                        )}
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <strong>{item.title}</strong>
+                          {item.price != null && (
+                            <p style={{ margin: '6px 0' }}>
+                              <strong>{formatarMoeda(item.price)}</strong>
+                              {item.condition ? <small className="muted"> · {item.condition === 'new' ? 'Novo' : item.condition}</small> : null}
+                            </p>
+                          )}
+                          {item.publishedAt && <small>Publicado em: {new Date(item.publishedAt).toLocaleString('pt-BR')}</small>}
+                          <small>Consultado em: {new Date(item.collectedAt || ultimaBuscaPublica).toLocaleString('pt-BR')}</small>
+                          <small>Fonte: {item.source || 'Google News RSS'}</small>
+                          <div className="product-actions">
+                            <a href={item.permalink} target="_blank" rel="noreferrer" className="secondary-button" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>
+                              Abrir notícia original
+                            </a>
+                          </div>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  !carregandoPublicos && !erroPublicos && (
+                    <div className="empty-state">
+                      <span>Nenhum resultado carregado nesta sessão.</span>
+                      <small>Digite uma marca, produto ou assunto e clique em “Buscar dados públicos”.</small>
+                    </div>
+                  )
+                )}
+              </section>
+
+              <section className="panel">
+                <div className="section-heading">
                   <h2>Radar de vendas por marca</h2>
                   <span className="data-label">Dados cadastrados</span>
                 </div>
@@ -1120,23 +1114,7 @@ function App() {
                   usam somente registros cadastrados e não representam vendas automáticas do marketplace.
                 </p>
 
-                <div className="product-form">
-                  <div className="section-heading"><h2>Importar vendas do Excel ou CSV</h2></div>
-                  <p className="muted">
-                    Importe a planilha de vendas fornecida pelo Fernando. Os dados importados serão somados aos registros existentes e salvos neste navegador.
-                  </p>
-                  <label>
-                    Selecionar arquivo (.xlsx, .xls ou .csv)
-                    <input
-                      type="file"
-                      accept=".xlsx,.xls,.csv"
-                      onChange={importarPlanilhaMercado}
-                    />
-                  </label>
-                  <small className="muted">
-                    Cabeçalhos necessários: Data, Marca, Categoria, Quantidade e Valor total. Produto é opcional. Datas podem estar em DD/MM/AAAA ou AAAA-MM-DD.
-                  </small>
-                </div>
+
 
                 <div className="product-form">
                   <div className="section-heading"><h2>Filtros da análise</h2></div>
@@ -1190,19 +1168,19 @@ function App() {
               <div className="market-charts" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '18px', marginBottom: '22px' }}>
                 <section className="panel">
                   <div className="section-heading"><h2>Participação por marca</h2></div>
-                  <p className="muted">Distribuição das unidades registradas no período selecionado.</p>
+                  <p className="muted">Participação de cada marca no faturamento registrado no período selecionado; se o faturamento for zero, usa as unidades cadastradas.</p>
                   {vendasPorMarca.length === 0 ? (
                     <div className="empty-state"><span>Sem dados para montar o gráfico.</span><small>Adicione registros de vendas para visualizar a participação de cada marca.</small></div>
                   ) : (
                     <>
                       <div style={{ display: 'flex', justifyContent: 'center', padding: '18px 0' }}>
-                        <div role="img" aria-label="Gráfico de pizza com participação das marcas" style={{ width: '210px', height: '210px', borderRadius: '50%', background: `conic-gradient(${vendasPorMarca.map((item, index) => { const total = vendasPorMarca.reduce((soma, marca) => soma + marca.unidades, 0); const antes = vendasPorMarca.slice(0, index).reduce((soma, marca) => soma + marca.unidades, 0); const inicio = total ? antes / total * 100 : 0; const fim = total ? (antes + item.unidades) / total * 100 : 100; return `${item.cor} ${inicio}% ${fim}%` }).join(', ')})`, boxShadow: '0 0 0 1px rgba(255,255,255,.08)' }} />
+                        <div role="img" aria-label="Gráfico de pizza com participação das marcas" style={{ width: '210px', height: '210px', borderRadius: '50%', background: `conic-gradient(${vendasPorMarca.map((item, index) => { const total = vendasPorMarca.reduce((soma, marca) => soma + Number(marca[campoParticipacaoMarca] || 0), 0); const antes = vendasPorMarca.slice(0, index).reduce((soma, marca) => soma + Number(marca[campoParticipacaoMarca] || 0), 0); const inicio = total ? antes / total * 100 : 0; const fim = total ? (antes + Number(item[campoParticipacaoMarca] || 0)) / total * 100 : 100; return `${item.cor} ${inicio}% ${fim}%` }).join(', ')})`, boxShadow: '0 0 0 1px rgba(255,255,255,.08)' }} />
                       </div>
                       <div style={{ display: 'grid', gap: '10px' }}>
                         {vendasPorMarca.map((item) => {
-                          const total = vendasPorMarca.reduce((soma, marca) => soma + marca.unidades, 0)
-                          const percentual = total ? (item.unidades / total) * 100 : 0
-                          return <div key={item.marca} style={{ display: 'flex', alignItems: 'center', gap: '9px', fontSize: '13px' }}><span style={{ width: '11px', height: '11px', borderRadius: '3px', background: item.cor, flexShrink: 0 }} /><span style={{ flex: 1 }}>{item.marca}</span><strong>{percentual.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%</strong><small className="muted">{item.unidades.toLocaleString('pt-BR')} un.</small></div>
+                          const total = vendasPorMarca.reduce((soma, marca) => soma + Number(marca[campoParticipacaoMarca] || 0), 0)
+                          const percentual = total ? (Number(item[campoParticipacaoMarca] || 0) / total) * 100 : 0
+                          return <div key={item.marca} style={{ display: 'flex', alignItems: 'center', gap: '9px', fontSize: '13px' }}><span style={{ width: '11px', height: '11px', borderRadius: '3px', background: item.cor, flexShrink: 0 }} /><span style={{ flex: 1 }}>{item.marca}</span><strong>{percentual.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%</strong><small className="muted">{formatarMoeda(item.faturamento)} · {item.unidades.toLocaleString('pt-BR')} un.</small></div>
                         })}
                       </div>
                     </>
@@ -1211,21 +1189,21 @@ function App() {
 
                 <section className="panel">
                   <div className="section-heading"><h2>Crescimento das vendas</h2></div>
-                  <p className="muted">Unidades registradas ao longo do tempo. Até 12 datas mais recentes.</p>
+                  <p className="muted">Faturamento registrado ao longo do tempo. Até 12 datas mais recentes.</p>
                   {pontosLinha.length < 2 ? (
                     <div className="empty-state"><span>Dados insuficientes para mostrar a evolução.</span><small>Cadastre registros em pelo menos duas datas diferentes para formar a linha de crescimento.</small></div>
                   ) : (
                     <>
                       <div style={{ width: '100%', overflowX: 'auto' }}>
-                        <svg viewBox="0 0 600 225" role="img" aria-label="Gráfico de linha de unidades vendidas por data" style={{ display: 'block', width: '100%', minWidth: '280px', height: 'auto', marginTop: '16px' }}>
+                        <svg viewBox="0 0 600 225" role="img" aria-label="Gráfico de linha do faturamento por data" style={{ display: 'block', width: '100%', minWidth: '280px', height: 'auto', marginTop: '16px' }}>
                           {[38, 73, 108, 143, 178].map((y) => <line key={y} x1="42" y1={y} x2="558" y2={y} stroke="currentColor" opacity="0.12" strokeDasharray="4 5" />)}
                           <path d={`${caminhoLinha} L ${pontosLinha[pontosLinha.length - 1].x} 178 L ${pontosLinha[0].x} 178 Z`} fill="#e63946" opacity="0.12" />
                           <path d={caminhoLinha} fill="none" stroke="#e63946" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
-                          {pontosLinha.map((ponto) => <g key={ponto.data}><circle cx={ponto.x} cy={ponto.y} r="5" fill="#e63946" stroke="currentColor" strokeWidth="1.5"><title>{new Date(`${ponto.data}T12:00:00`).toLocaleDateString('pt-BR')}: {ponto.unidades} unidades</title></circle><text x={ponto.x} y={Math.max(18, ponto.y - 12)} textAnchor="middle" fontSize="10" fill="currentColor">{ponto.unidades.toLocaleString('pt-BR')}</text></g>)}
+                          {pontosLinha.map((ponto) => <g key={ponto.data}><circle cx={ponto.x} cy={ponto.y} r="5" fill="#e63946" stroke="currentColor" strokeWidth="1.5"><title>{new Date(`${ponto.data}T12:00:00`).toLocaleDateString('pt-BR')}: {formatarMoeda(ponto.faturamento)}</title></circle><text x={ponto.x} y={Math.max(18, ponto.y - 12)} textAnchor="middle" fontSize="10" fill="currentColor">{new Intl.NumberFormat('pt-BR', { notation: 'compact', style: 'currency', currency: 'BRL', maximumFractionDigits: 1 }).format(ponto.faturamento)}</text></g>)}
                           {pontosLinha.map((ponto, index) => (index === 0 || index === pontosLinha.length - 1 || index === Math.floor(pontosLinha.length / 2)) ? <text key={`${ponto.data}-label`} x={ponto.x} y="202" textAnchor="middle" fontSize="10" fill="currentColor">{new Date(`${ponto.data}T12:00:00`).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}</text> : null)}
                         </svg>
                       </div>
-                      <small className="muted">Cada ponto usa os registros cadastrados naquela data. A linha não representa vendas automáticas do mercado.</small>
+                      <small className="muted">Cada ponto mostra o faturamento dos registros cadastrados naquela data. A linha não representa vendas automáticas do mercado.</small>
                     </>
                   )}
                 </section>
